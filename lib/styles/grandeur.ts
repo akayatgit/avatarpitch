@@ -94,7 +94,7 @@ export const GRANDEUR_V1: CarouselStyle = {
     ].join(' '),
   },
   negativeCues:
-    'Avoid: copying hair, beard, expression or clothing from the subject photo; a different typeface than the reference poster\'s main title; same-tone lettering on a same-tone background; text covering the hero\'s face; extra badges, pills or promotional lines; pasted-on or oversized head; flat front-lit face; watermarks; misspelled words.',
+    'Avoid: 1990s PowerPoint / WordArt / cheap linear or rainbow text gradients; gold-to-yellow PPT letter fills; fake Photoshop bevel-and-emboss gradient ramps; copying hair, beard, expression or clothing from the subject photo; a different typeface than the reference poster\'s main title; same-tone lettering on a same-tone background; text covering the hero\'s face; extra badges, pills or promotional lines; pasted-on or oversized head; flat front-lit face; watermarks; misspelled words.',
 };
 
 const STYLE_REGISTRY: Record<string, CarouselStyle> = {
