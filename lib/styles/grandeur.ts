@@ -48,11 +48,13 @@ export const GRANDEUR_V1: CarouselStyle = {
     'Warm golden key light consistent across face and body, strong rim light separating the hero, glossy high-contrast blockbuster color grade, subtle edge vignette. Add refined cinematic specular detail (controlled golden glints, metallic edge highlights, luxury reflective sparkles).',
     '',
     'TYPOGRAPHY (critical):',
-    'Clone the exact main title font family, weight, proportions, and bevel language from the reference poster. Treat every line of text as a physical 3D cinematic object with real depth, extrusion, metallic/stone texture, micro-detail, and environmental lighting response (highlights on top edges, deep ambient occlusion underneath).',
+    'Clone the exact main title font family, weight, proportions, and bevel language from the reference poster. Treat every line of text as a physical 3D cinematic object machined from one real material (brushed metal, stone, enamel, or lacquer) with volume, micro-scratches, and environment-mapped reflections — lighting creates the shine, never a painted fill.',
+    '- 2026 prestige key-art type, NOT 1990s PowerPoint / WordArt. Ban cheap linear or rainbow text gradients, two-tone gold-to-yellow PPT fills, bevel-and-emboss Photoshop presets, chrome WordArt, and any fake airbrushed color ramp on the letter faces.',
+    '- Letter faces are a single contemporary material: anisotropic brushed metal, matte stone, or satin lacquer. Specular hits are tiny, sharp, and scene-lit — not a smooth top-to-bottom gradient wash.',
     '- Use complementary color contrast against the local background (cool letters on warm gold backgrounds, warm gold/amber letters on cool/dark backgrounds). Never same-tone-on-same-tone.',
     '- Keep tight professional kerning and leading so the title reads as a solid architectural block.',
     '- When a number appears, make it oversized as the focal anchor.',
-    '- Highlight words (if marked) stay in the same typeface but with contrasting metallic finish.',
+    '- Highlight words (if marked) stay in the same typeface but with a contrasting physical metal finish (not a different gradient).',
     "- Text must never cover the hero's face.",
     '- Render only the requested text. No extra badges, pills, or promotional lines.',
     '',
@@ -68,6 +70,7 @@ export const GRANDEUR_V1: CarouselStyle = {
     "3. Perfect lighting match between face and body.",
     "4. Text never covers the hero's face.",
     '5. Head proportion and integration must look natural, never pasted.',
+    '6. No PowerPoint / WordArt / 1990s gradient text — 2026 physical-material type only.',
   ].join('\n'),
   slideRolePrompts: {
     hook: [
@@ -91,7 +94,7 @@ export const GRANDEUR_V1: CarouselStyle = {
     ].join(' '),
   },
   negativeCues:
-    'Avoid: copying hair, beard, expression or clothing from the subject photo; a different typeface than the reference poster\'s main title; same-tone lettering on a same-tone background; text covering the hero\'s face; extra badges, pills or promotional lines; pasted-on or oversized head; flat front-lit face; watermarks; misspelled words.',
+    'Avoid: 1990s PowerPoint / WordArt / cheap linear or rainbow text gradients; gold-to-yellow PPT letter fills; fake Photoshop bevel-and-emboss gradient ramps; copying hair, beard, expression or clothing from the subject photo; a different typeface than the reference poster\'s main title; same-tone lettering on a same-tone background; text covering the hero\'s face; extra badges, pills or promotional lines; pasted-on or oversized head; flat front-lit face; watermarks; misspelled words.',
 };
 
 const STYLE_REGISTRY: Record<string, CarouselStyle> = {
