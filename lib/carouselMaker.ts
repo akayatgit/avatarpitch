@@ -193,7 +193,7 @@ export function composeSlidePrompt(options: {
   ];
   if (movieCount > 0) {
     castingParts.push(
-      `COMPOSITION LOCK (${movieRefLabel} — the stylized poster with big title lettering): fully replicate the poster's scene, layout, supporting characters (keep the woman / co-star and every other figure), props, landscape and atmosphere. The original male lead actor's face is REPLACED by the SUBJECT — that is the only face change. Do NOT delete secondary characters to "make room" for the subject.`
+      `COMPOSITION LOCK (${movieRefLabel} — the stylized poster with big title lettering): fully replicate the poster's scene, layout, supporting characters (keep the woman / co-star and every other figure), props, landscape, atmosphere AND the MAIN TITLE FONT (same typeface, weight, and letter shape as the poster's hero headline). Poster replication is incomplete without that font. The original male lead actor's face is REPLACED by the SUBJECT — that is the only face change. Do NOT delete secondary characters to "make room" for the subject.`
     );
   }
   const castingBlock = castingParts.join('\n');
@@ -208,7 +208,7 @@ export function composeSlidePrompt(options: {
   }
   for (let i = 0; i < movieCount; i += 1) {
     manifest.push(
-      `Reference image ${refIndex}: MOVIE / STYLE POSTER — replicate its full composition (including secondary characters and props); replace only the starring male lead's face with the SUBJECT; take hairstyle, beard, expression, attitude, wardrobe, palette and mood from this poster.`
+      `Reference image ${refIndex}: MOVIE / STYLE POSTER — replicate its full composition (including secondary characters and props); replace only the starring male lead's face with the SUBJECT; clone its MAIN TITLE FONT for our headline; take hairstyle, beard, expression, attitude, wardrobe, palette and mood from this poster.`
     );
     refIndex += 1;
   }
@@ -224,7 +224,7 @@ export function composeSlidePrompt(options: {
   const themeParts: string[] = [];
   if (movieCount > 0) {
     themeParts.push(
-      `Replicate the MOVIE / STYLE POSTER composition (${movieRefLabel}) in full — scene, supporting characters, props, landscape — with the SUBJECT's face as the starring male lead. Hairstyle, beard, expression and attitude come from this poster and the theme, not from the subject photo.`
+      `Replicate the MOVIE / STYLE POSTER composition (${movieRefLabel}) in full — scene, supporting characters, props, landscape, and MAIN TITLE FONT — with the SUBJECT's face as the starring male lead. Hairstyle, beard, expression and attitude come from this poster and the theme, not from the subject photo.`
     );
   }
   if (slide.themeNote.trim()) {
@@ -237,6 +237,7 @@ export function composeSlidePrompt(options: {
     `2) Supporting characters from the poster are still present (do not delete the woman / co-star).`,
     `3) Head is proportionate and lighting/skin tone on the face matches the body and ambient golden-hour light.`,
     `4) Hairstyle, beard, expression and attitude match the poster/theme — not the casual subject photo.`,
+    `5) Headline typeface matches the movie poster's main title font, and letter color sits on a complementary contrasting plate so it pops (never same-tone on same-tone).`,
     `If any check fails, the image is wrong.`,
   ].join(' ');
 
@@ -311,6 +312,14 @@ export function formatPosterTextBlock(rawText: string): string {
       'MULTICOLOR HIERARCHY — when a line contains a number or a key title word, render that word in a contrasting bright metallic color against the gold body text so the main idea pops.'
     );
   }
+
+  layoutParts.push(
+    'FONT LOCK — if a movie / style poster is attached, override any default typeface and clone its MAIN TITLE FONT (same family, weight, serif or sans, condensed or wide, bevel language). Poster replication is incomplete if the headline uses a different font.'
+  );
+
+  layoutParts.push(
+    'CONTRAST POP — do not place the letter color on a matching image tone. Choose the opposite complementary color on the color wheel from the local background (blue vs orange, teal vs gold, red vs cyan, purple vs yellow). If the ambience behind the type is warm gold/amber/fire, the letters must be cool (teal, chrome, ice-blue). If the ambience is cool or dark, the letters must be warm gold, amber or ruby. Seat the type on a contrasting grounding plate (darkened vignette, complementary wash, or deep AO shadow bed) so the headline pops.'
+  );
 
   layoutParts.push(
     'LINE DECORATORS — frame the text block with premium ornamental line decorators: thin glowing filigree underlines, curved flourish brackets, diamond or gem separators between lines, and soft radiant under-glows. Shiny, bright, highly saturated color tones with bloom glow and deep drop shadows — never dull, muddy or flat.'
