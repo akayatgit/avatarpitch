@@ -1,16 +1,20 @@
 /** @type {import('next').NextConfig} */
+const ffmpegTrace = ['./node_modules/ffmpeg-static/ffmpeg'];
+
 const nextConfig = {
   experimental: {
     serverComponentsExternalPackages: ['@supabase/supabase-js', 'ffmpeg-static'],
     serverActions: {
       bodySizeLimit: '10mb',
     },
-    // The ffmpeg binary is a plain file (not a require()), so Vercel's function
-    // tracer misses it and ffmpeg routes fail with ENOENT in production.
-    // Force-include it in every function that shells out to ffmpeg.
+    // Next 14.2 still reads this under experimental (top-level is rejected).
+    // The ffmpeg binary is a plain file the tracer misses — without this,
+    // production renders die with ENOENT.
     outputFileTracingIncludes: {
-      '/api/job-reel/render': ['./node_modules/ffmpeg-static/ffmpeg'],
-      '/api/assembly/stitch': ['./node_modules/ffmpeg-static/ffmpeg'],
+      '/api/job-reel/render': ffmpegTrace,
+      '/api/assembly/stitch': ffmpegTrace,
+      '/app/api/job-reel/render': ffmpegTrace,
+      '/app/api/assembly/stitch': ffmpegTrace,
     },
   },
 };

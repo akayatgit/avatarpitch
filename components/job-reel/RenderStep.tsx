@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Clapperboard, Download, Loader2, Minus, Plus, RefreshCw, Smartphone } from 'lucide-react';
+import { Clapperboard, Download, Loader2, Minus, Plus, RefreshCw, Smartphone, X } from 'lucide-react';
 import {
   MAX_SECTION_SECONDS,
   MIN_SECTION_SECONDS,
@@ -65,10 +65,23 @@ function DurationStepper({
   );
 }
 
+function downloadNameFor(state: JobReelState): string {
+  const slug = (state.hook.headline.trim() || 'job-reel')
+    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase();
+  return `${slug || 'job-reel'}-reel.mp4`;
+}
+
+function proxyDownloadHref(finalVideoUrl: string, downloadName: string): string {
+  return `/api/job-reel/download?src=${encodeURIComponent(finalVideoUrl)}&name=${encodeURIComponent(downloadName)}`;
+}
+
 export default function RenderStep({ state, updateState, goToStep }: RenderStepProps) {
   const [preparing, setPreparing] = useState(false);
   const [prepareProgress, setPrepareProgress] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -77,9 +90,6 @@ export default function RenderStep({ state, updateState, goToStep }: RenderStepP
   const totalSeconds = totalDurationSec(state);
   const isRendering = state.renderStatus === 'rendering';
 
-  // Poll the render-status ticket while a render is in flight. The ticket lives
-  // in localStorage, so this works across reloads and returning from other apps
-  // — the server keeps rendering and parks the result in Blob either way.
   useEffect(() => {
     if (!isRendering || !state.renderTicket) return;
 
@@ -99,7 +109,6 @@ export default function RenderStep({ state, updateState, goToStep }: RenderStepP
             finalVideoUrl: data.finalVideoUrl ?? null,
           });
         } else if (data.renderStatus === 'unknown' && isRenderStale(stateRef.current)) {
-          // Ticket never landed (render died before writing status) — unstick the UI
           updateState({
             renderStatus: 'failed',
             renderError: 'The render did not report back. Tap render to try again.',
@@ -110,7 +119,7 @@ export default function RenderStep({ state, updateState, goToStep }: RenderStepP
       }
     };
 
-    const interval = setInterval(poll, 5000);
+    const interval = setInterval(poll, 4000);
     void poll();
     return () => {
       cancelled = true;
@@ -123,16 +132,17 @@ export default function RenderStep({ state, updateState, goToStep }: RenderStepP
     setPreparing(true);
     setError(null);
     try {
-      // Make sure the browser fonts are in before rasterizing the overlays
-      await (document as any).fonts?.ready;
+      await Promise.race([
+        (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts?.ready ??
+          Promise.resolve(),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
 
       const ctaOn = state.cta.enabled && Boolean(
         state.cta.line1.trim() || state.cta.line2.trim() || state.cta.line3.trim()
       );
       const sectionCount = cards.length + 1 + (ctaOn ? 1 : 0);
 
-      // Section 1 — staged hook: banner + headline from 0s, the subtitle +
-      // hint pop in at the configured reveal second
       setPrepareProgress(`Preparing section 1/${sectionCount}…`);
       const revealSec = Math.min(state.hookRevealSec, state.hookDurationSec - 0.5);
       const hasReveal = Boolean(state.hook.subtitle.trim() || state.hook.hint.trim());
@@ -155,7 +165,6 @@ export default function RenderStep({ state, updateState, goToStep }: RenderStepP
         },
       ];
 
-      // Job cards — overlay sans logo + separate logo tile for the pop-in
       for (let index = 0; index < cards.length; index++) {
         setPrepareProgress(`Preparing section ${index + 2}/${sectionCount}…`);
         const parts = await renderJobCardParts(cards[index]);
@@ -168,7 +177,6 @@ export default function RenderStep({ state, updateState, goToStep }: RenderStepP
         });
       }
 
-      // Final CTA card
       if (ctaOn) {
         setPrepareProgress(`Preparing section ${sectionCount}/${sectionCount}…`);
         sections.push({
@@ -180,6 +188,20 @@ export default function RenderStep({ state, updateState, goToStep }: RenderStepP
       }
 
       const ticket = `reel-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const payload = JSON.stringify({
+        ticket,
+        background: {
+          url: state.backgroundUrl,
+          type: state.backgroundType ?? 'video',
+        },
+        sections,
+      });
+      if (payload.length > 4_200_000) {
+        throw new Error(
+          'This reel is too large to send (too many cards or logos). Remove a few cards and try again.'
+        );
+      }
+
       updateState({
         renderStatus: 'rendering',
         renderError: null,
@@ -188,56 +210,109 @@ export default function RenderStep({ state, updateState, goToStep }: RenderStepP
         finalVideoUrl: null,
       });
 
-      // Fire the render. If the phone leaves the browser and this request dies,
-      // the server keeps going and the ticket poll picks up the result.
-      fetch('/api/job-reel/render', {
+      const response = await fetch('/api/job-reel/render', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ticket,
-          background: {
-            url: state.backgroundUrl,
-            type: state.backgroundType ?? 'video',
-          },
-          sections,
-        }),
-      })
-        .then(async (response) => {
-          const data = await response.json().catch(() => null);
-          if (response.ok && data?.finalVideoUrl) {
-            updateState({ renderStatus: 'completed', finalVideoUrl: data.finalVideoUrl });
-          } else if (data?.error) {
-            updateState({ renderStatus: 'failed', renderError: data.error });
-          }
-        })
-        .catch(() => {
-          // Connection dropped (app backgrounded etc.) — polling takes over
+        body: payload,
+      });
+
+      if (response.status === 202) {
+        // Server accepted and will finish in the background — poller owns the result
+        return;
+      }
+
+      const data = await response.json().catch(() => null);
+      if (response.ok && data?.finalVideoUrl) {
+        updateState({ renderStatus: 'completed', finalVideoUrl: data.finalVideoUrl });
+        return;
+      }
+      if (response.status === 413) {
+        updateState({
+          renderStatus: 'failed',
+          renderError: 'This reel is too large to send. Remove a few cards and try again.',
         });
+        return;
+      }
+      updateState({
+        renderStatus: 'failed',
+        renderError: data?.error || `Render failed (${response.status})`,
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not start the render');
-      updateState({ renderStatus: 'idle' });
+      const message = err instanceof Error ? err.message : 'Could not start the render';
+      // A disconnect after the server accepted the job can still finish via polling.
+      // Instant failures (blocked request, oversized keepalive, etc.) must surface.
+      const elapsed = Date.now() - (Date.parse(stateRef.current.renderStartedAt ?? '') || Date.now());
+      if (stateRef.current.renderStatus === 'rendering' && elapsed > 15_000) {
+        return;
+      }
+      setError(message);
+      updateState({ renderStatus: 'failed', renderError: message });
     } finally {
       setPreparing(false);
       setPrepareProgress('');
     }
   };
 
-  const downloadName = `${(state.hook.headline.trim() || 'job-reel')
-    .replace(/[^a-zA-Z0-9]+/g, '-')
-    .toLowerCase()}-reel.mp4`;
+  const cancelRender = () => {
+    updateState({
+      renderStatus: 'idle',
+      renderError: null,
+      renderTicket: null,
+    });
+  };
 
-  // Tower URLs are cross-origin, so the anchor `download` attribute is ignored
-  // and iPhones just play the video in a new tab. Route those through our
-  // same-origin proxy, which serves Content-Disposition: attachment — the real
-  // download prompt. Inline data-URL fallbacks download fine directly.
-  const downloadHref =
-    state.finalVideoUrl && !state.finalVideoUrl.startsWith('data:')
-      ? `/api/job-reel/download?src=${encodeURIComponent(state.finalVideoUrl)}&name=${encodeURIComponent(downloadName)}`
-      : state.finalVideoUrl;
+  const downloadName = downloadNameFor(state);
+
+  const handleDownload = async () => {
+    if (!state.finalVideoUrl) return;
+    setDownloading(true);
+    setError(null);
+    try {
+      const source = state.finalVideoUrl.startsWith('data:')
+        ? state.finalVideoUrl
+        : proxyDownloadHref(state.finalVideoUrl, downloadName);
+      const response = await fetch(source);
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        throw new Error(data?.error || `Download failed (${response.status})`);
+      }
+      const blob = await response.blob();
+      if (blob.size < 1024) {
+        throw new Error('The downloaded file was empty — re-render the reel');
+      }
+      const file = new File([blob], downloadName, { type: 'video/mp4' });
+
+      const nav = navigator as Navigator & {
+        canShare?: (data: { files?: File[]; title?: string }) => boolean;
+        share?: (data: { files?: File[]; title?: string }) => Promise<void>;
+      };
+      if (typeof nav.canShare === 'function' && nav.canShare({ files: [file] }) && nav.share) {
+        try {
+          await nav.share({ files: [file], title: downloadName });
+          return;
+        } catch (shareErr) {
+          if (shareErr instanceof Error && shareErr.name === 'AbortError') return;
+        }
+      }
+
+      const objectUrl = URL.createObjectURL(file);
+      const anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = downloadName;
+      anchor.rel = 'noopener';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 4000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not download the video');
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
-      {/* Summary + durations */}
       <div className="bg-gray-900 border border-gray-800 rounded-xl p-4 space-y-4">
         <p className="text-sm text-white font-medium">
           {cards.length + 1 + (state.cta.enabled ? 1 : 0)} sections · ~{totalSeconds}s video
@@ -258,7 +333,6 @@ export default function RenderStep({ state, updateState, goToStep }: RenderStepP
         </p>
       </div>
 
-      {/* Render / status / result */}
       {state.finalVideoUrl && state.renderStatus === 'completed' ? (
         <div className="bg-gray-900 border border-[#D1FE17]/30 rounded-xl p-4 space-y-3">
           <p className="text-sm font-semibold text-white">Your job reel is ready</p>
@@ -270,14 +344,15 @@ export default function RenderStep({ state, updateState, goToStep }: RenderStepP
             className="w-full rounded-lg bg-black max-h-[420px]"
           />
           <div className="flex gap-2">
-            <a
-              href={downloadHref ?? state.finalVideoUrl}
-              download={downloadName}
-              className="btn-primary flex-1 flex items-center justify-center gap-2 text-sm py-2.5 min-h-[48px] touch-manipulation"
+            <button
+              type="button"
+              onClick={handleDownload}
+              disabled={downloading}
+              className="btn-primary flex-1 flex items-center justify-center gap-2 text-sm py-2.5 min-h-[48px] touch-manipulation disabled:opacity-40"
             >
-              <Download className="w-4 h-4" />
-              Download video
-            </a>
+              {downloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+              {downloading ? 'Downloading…' : 'Download video'}
+            </button>
             <button
               type="button"
               disabled={preparing}
@@ -288,6 +363,11 @@ export default function RenderStep({ state, updateState, goToStep }: RenderStepP
               Re-render
             </button>
           </div>
+          {error && (
+            <p className="text-xs text-red-400 bg-red-950/40 border border-red-900 rounded-lg px-3 py-2">
+              {error}
+            </p>
+          )}
           <p className="text-[11px] text-gray-500">
             Download within 48 hours — rendered files are auto-cleaned after that. You can always
             re-render this draft.
@@ -304,6 +384,14 @@ export default function RenderStep({ state, updateState, goToStep }: RenderStepP
             You can leave this app — rendering continues on the server. Come back to this page
             anytime and the download will be waiting.
           </p>
+          <button
+            type="button"
+            onClick={cancelRender}
+            className="btn-secondary w-full flex items-center justify-center gap-2 text-sm py-2.5 min-h-[44px] touch-manipulation"
+          >
+            <X className="w-4 h-4" />
+            Cancel and try again
+          </button>
         </div>
       ) : (
         <div className="space-y-2">

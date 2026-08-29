@@ -78,5 +78,5 @@ curl -s -o /dev/null -w "%{http_code}\n" -X PUT -H "Authorization: Bearer wrong"
 
 | Tower asset API | Background step | Final video |
 |---|---|---|
-| **Not shipped (today)** | direct Pinterest CDN URL | inline compressed 540×960 (fits serverless caps) |
-| **Shipped** | mirrored to ThinkPad, served with Range | full 720×1280 on ThinkPad, download-later + leave-the-app polling both work |
+| **Down / 5xx (e.g. tunnel 530)** | direct Pinterest CDN URL | inline 540×960 `ultrafast` encode returned on the render POST; the phone downloads via same-origin blob + share sheet (data-URL `<a download>` is ignored on iOS) |
+| **Shipped and healthy** | mirrored to ThinkPad, served with Range | full 720×1280 on ThinkPad; render returns 202 and finishes after the socket drops; status poll + download proxy both work |

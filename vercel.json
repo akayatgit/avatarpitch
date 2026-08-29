@@ -1,0 +1,15 @@
+{
+  "functions": {
+    "app/api/job-reel/render/route.ts": {
+      "maxDuration": 300,
+      "includeFiles": "node_modules/ffmpeg-static/**"
+    },
+    "app/api/job-reel/download/route.ts": {
+      "maxDuration": 300
+    },
+    "app/api/assembly/stitch/route.ts": {
+      "maxDuration": 300,
+      "includeFiles": "node_modules/ffmpeg-static/**"
+    }
+  }
+}

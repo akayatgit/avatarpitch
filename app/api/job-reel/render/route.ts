@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { execFile } from 'child_process';
+import { chmodSync, existsSync } from 'fs';
 import { promisify } from 'util';
 import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import ffmpegPath from 'ffmpeg-static';
+import { continueAfterResponse } from '@/lib/continueAfterResponse';
 import { isValidTicket, putTowerAsset, writeRenderStatus } from '@/lib/towerStorage';
 import {
   JOB_REEL_FPS,
@@ -36,7 +38,7 @@ const DOWNLOAD_HEADERS = {
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
 } as const;
 
-const PNG_DATA_URL = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/;
+const OVERLAY_DATA_URL = /^data:image\/(png|webp);base64,([A-Za-z0-9+/=]+)$/;
 
 interface RenderOverlay {
   overlayDataUrl: string;
@@ -60,12 +62,24 @@ interface RenderSection {
   backgroundType?: 'video' | 'image' | null;
 }
 
-async function runFfmpeg(args: string[]) {
-  if (!ffmpegPath) {
-    throw new Error('ffmpeg binary not available on this deployment');
+function resolveFfmpegPath(): string {
+  if (!ffmpegPath || !existsSync(ffmpegPath)) {
+    throw new Error(
+      'The ffmpeg binary is missing from this deployment bundle (tracing issue) — redeploy needed'
+    );
   }
   try {
-    await execFileAsync(ffmpegPath, args, { maxBuffer: 32 * 1024 * 1024 });
+    chmodSync(ffmpegPath, 0o755);
+  } catch {
+    // already executable, or the filesystem is read-only
+  }
+  return ffmpegPath;
+}
+
+async function runFfmpeg(args: string[]) {
+  const bin = resolveFfmpegPath();
+  try {
+    await execFileAsync(bin, args, { maxBuffer: 32 * 1024 * 1024 });
   } catch (error: any) {
     if (error?.code === 'ENOENT') {
       throw new Error(
@@ -74,7 +88,6 @@ async function runFfmpeg(args: string[]) {
     }
     const stderr: string = error?.stderr ?? '';
     console.error('ffmpeg failed:', stderr.slice(-2000));
-    // Surface the real ffmpeg reason — production has no other way to see it
     const detail = stderr
       .trim()
       .split('\n')
@@ -108,6 +121,13 @@ function clampDuration(value: number): number {
   return Math.min(MAX_SECTION_SECONDS, Math.max(MIN_SECTION_SECONDS, value));
 }
 
+function parseOverlayDataUrl(value: unknown): { format: 'png' | 'webp'; base64: string } | null {
+  if (typeof value !== 'string') return null;
+  const match = value.match(OVERLAY_DATA_URL);
+  if (!match) return null;
+  return { format: match[1] as 'png' | 'webp', base64: match[2] };
+}
+
 function parseSections(raw: unknown): RenderSection[] {
   if (!Array.isArray(raw)) return [];
   const sections: RenderSection[] = [];
@@ -116,11 +136,7 @@ function parseSections(raw: unknown): RenderSection[] {
     const durationSec = clampDuration(entry.durationSec);
     const overlays: RenderOverlay[] = Array.isArray(entry?.overlays)
       ? entry.overlays
-          .filter(
-            (overlay: any) =>
-              typeof overlay?.overlayDataUrl === 'string' &&
-              PNG_DATA_URL.test(overlay.overlayDataUrl)
-          )
+          .filter((overlay: any) => parseOverlayDataUrl(overlay?.overlayDataUrl))
           .slice(0, 3)
           .map((overlay: any) => ({
             overlayDataUrl: overlay.overlayDataUrl,
@@ -135,12 +151,9 @@ function parseSections(raw: unknown): RenderSection[] {
           }))
       : [];
     if (overlays.length === 0) continue;
+    const logoParsed = parseOverlayDataUrl(entry?.logo?.dataUrl);
     const logo: RenderLogo | null =
-      entry?.logo &&
-      typeof entry.logo.dataUrl === 'string' &&
-      PNG_DATA_URL.test(entry.logo.dataUrl) &&
-      typeof entry.logo.x === 'number' &&
-      typeof entry.logo.y === 'number'
+      logoParsed && typeof entry.logo.x === 'number' && typeof entry.logo.y === 'number'
         ? {
             dataUrl: entry.logo.dataUrl,
             x: Math.round(entry.logo.x),
@@ -165,39 +178,35 @@ function logoYExpression(finalY: number): string {
   return `${finalY}-${LOGO_DROP_PX}+${LOGO_DROP_PX}*${ease}`;
 }
 
-export async function POST(request: NextRequest) {
-  let workDir: string | null = null;
-  let ticket: string | null = null;
+async function writeOverlayFile(workDir: string, name: string, dataUrl: string): Promise<string> {
+  const parsed = parseOverlayDataUrl(dataUrl);
+  if (!parsed) {
+    throw new Error('An overlay image was not a PNG or WebP data URL');
+  }
+  const overlayPath = join(workDir, `${name}.${parsed.format}`);
+  await writeFile(overlayPath, Buffer.from(parsed.base64, 'base64'));
+  return overlayPath;
+}
+
+async function renderJobReel(input: {
+  defaultBackgroundUrl: string;
+  defaultBackgroundType: 'video' | 'image';
+  sections: RenderSection[];
+  ticket: string | null;
+  /** Tower storage is down — encode smaller/faster so the inline response beats mobile timeouts. */
+  inlineFast: boolean;
+}): Promise<string> {
+  const { defaultBackgroundUrl, defaultBackgroundType, sections, ticket, inlineFast } = input;
+  const width = inlineFast ? 540 : JOB_REEL_WIDTH;
+  const height = inlineFast ? 960 : JOB_REEL_HEIGHT;
+  const size = `${width}x${height}`;
+  const coverFilter = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}`;
+  const encodeArgs = inlineFast
+    ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28', '-an']
+    : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-an'];
+
+  const workDir = await mkdtemp(join(tmpdir(), 'job-reel-'));
   try {
-    const body = await request.json();
-    ticket = isValidTicket(body?.ticket) ? body.ticket : null;
-    const defaultBackgroundUrl = isHttpUrl(body?.background?.url) ? body.background.url : null;
-    const defaultBackgroundType = body?.background?.type === 'image' ? 'image' : 'video';
-    const sections = parseSections(body?.sections);
-
-    if (!defaultBackgroundUrl) {
-      return NextResponse.json({ error: 'A background video is required' }, { status: 400 });
-    }
-    // hook + cards + CTA
-    if (sections.length === 0 || sections.length > MAX_JOB_CARDS + 2) {
-      return NextResponse.json(
-        { error: `Provide between 1 and ${MAX_JOB_CARDS + 2} sections to render` },
-        { status: 400 }
-      );
-    }
-
-    if (ticket) {
-      await writeRenderStatus(ticket, { status: 'rendering' });
-    }
-
-    const size = `${JOB_REEL_WIDTH}x${JOB_REEL_HEIGHT}`;
-    const coverFilter = `scale=${JOB_REEL_WIDTH}:${JOB_REEL_HEIGHT}:force_original_aspect_ratio=increase,crop=${JOB_REEL_WIDTH}:${JOB_REEL_HEIGHT}`;
-    const encodeArgs = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-an'];
-
-    workDir = await mkdtemp(join(tmpdir(), 'job-reel-'));
-
-    // 1. Group sections by their effective background so a shared background
-    //    plays continuously across consecutive sections (no visible restart)
     interface BgTrack {
       url: string;
       type: 'video' | 'image';
@@ -225,8 +234,6 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 2. Build one continuous track per unique background
-    //    (video: looped to fill; image: subtle Ken Burns zoom)
     let bgIndex = 0;
     for (const track of Array.from(bgTracks.values())) {
       const sourcePath = join(
@@ -246,10 +253,9 @@ export async function POST(request: NextRequest) {
           track.trackPath,
         ]);
       } else {
-        // Upscale 2x before zoompan to avoid pixel jitter on the slow zoom
         const zoomFilter = [
-          `scale=${JOB_REEL_WIDTH * 2}:${JOB_REEL_HEIGHT * 2}:force_original_aspect_ratio=increase`,
-          `crop=${JOB_REEL_WIDTH * 2}:${JOB_REEL_HEIGHT * 2}`,
+          `scale=${width * 2}:${height * 2}:force_original_aspect_ratio=increase`,
+          `crop=${width * 2}:${height * 2}`,
           `zoompan=z='min(1+on*0.0006,1.25)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${size}:fps=${JOB_REEL_FPS}`,
           'format=yuv420p',
         ].join(',');
@@ -265,8 +271,6 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 3. Per section: slice its window from its background track, composite
-    //    the timed overlays, then the eased logo pop-in
     const segments: string[] = [];
     for (let index = 0; index < sections.length; index++) {
       const section = sections[index];
@@ -283,20 +287,15 @@ export async function POST(request: NextRequest) {
 
       const overlayPaths: string[] = [];
       for (let i = 0; i < section.overlays.length; i++) {
-        const overlayPath = join(workDir, `overlay-${index}-${i}.png`);
-        const base64 = section.overlays[i].overlayDataUrl.match(PNG_DATA_URL)![1];
-        await writeFile(overlayPath, Buffer.from(base64, 'base64'));
+        const overlayPath = await writeOverlayFile(workDir, `overlay-${index}-${i}`, section.overlays[i].overlayDataUrl);
         overlayPaths.push(overlayPath);
         args.push('-i', overlayPath);
       }
 
       let logoInputIndex = -1;
       if (section.logo) {
-        const logoPath = join(workDir, `logo-${index}.png`);
-        const base64 = section.logo.dataUrl.match(PNG_DATA_URL)![1];
-        await writeFile(logoPath, Buffer.from(base64, 'base64'));
+        const logoPath = await writeOverlayFile(workDir, `logo-${index}`, section.logo.dataUrl);
         logoInputIndex = 1 + section.overlays.length;
-        // Loop the still so fade (alpha over time) has frames to work on
         args.push(
           '-loop', '1',
           '-framerate', String(JOB_REEL_FPS),
@@ -305,6 +304,9 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      const scaleX = width / JOB_REEL_WIDTH;
+      const scaleY = height / JOB_REEL_HEIGHT;
+      const needScale = width !== JOB_REEL_WIDTH || height !== JOB_REEL_HEIGHT;
       const chain: string[] = [];
       let current = '[0:v]';
       section.overlays.forEach((overlay, i) => {
@@ -313,16 +315,25 @@ export async function POST(request: NextRequest) {
         const to = overlay.toSec ?? section.durationSec;
         const timed = from > 0 || to < section.durationSec;
         const enable = timed ? `:enable='between(t,${from},${to})'` : '';
+        const scaled = `[os${inputIndex}]`;
         const label = `[v${inputIndex}]`;
-        chain.push(`${current}[${inputIndex}:v]overlay=0:0:format=auto${enable}${label}`);
+        if (needScale) {
+          chain.push(`[${inputIndex}:v]scale=${width}:${height}[os${inputIndex}]`);
+          chain.push(`${current}${scaled}overlay=0:0:format=auto${enable}${label}`);
+        } else {
+          chain.push(`${current}[${inputIndex}:v]overlay=0:0:format=auto${enable}${label}`);
+        }
         current = label;
       });
       if (section.logo && logoInputIndex >= 0) {
+        const logoX = Math.round(section.logo.x * scaleX);
+        const logoY = Math.round(section.logo.y * scaleY);
+        const logoFilter = needScale
+          ? `[${logoInputIndex}:v]scale=iw*${scaleX}:ih*${scaleY},format=rgba,fade=t=in:st=0:d=0.35:alpha=1[lgf]`
+          : `[${logoInputIndex}:v]format=rgba,fade=t=in:st=0:d=0.35:alpha=1[lgf]`;
+        chain.push(logoFilter);
         chain.push(
-          `[${logoInputIndex}:v]format=rgba,fade=t=in:st=0:d=0.35:alpha=1[lgf]`
-        );
-        chain.push(
-          `${current}[lgf]overlay=x=${section.logo.x}:y='${logoYExpression(section.logo.y)}'[vl]`
+          `${current}[lgf]overlay=x=${logoX}:y='${logoYExpression(logoY)}'[vl]`
         );
         current = '[vl]';
       }
@@ -341,7 +352,6 @@ export async function POST(request: NextRequest) {
       segments.push(segmentPath);
     }
 
-    // 4. Concat all sections (identical codec params → stream copy)
     const listPath = join(workDir, 'list.txt');
     await writeFile(
       listPath,
@@ -360,10 +370,6 @@ export async function POST(request: NextRequest) {
 
     const outputBuffer = await readFile(outputPath);
 
-    // 5. Persist on the ThinkPad through the tower asset API (download-later +
-    //    leave-the-app support). While the tower endpoint is unreachable,
-    //    videos are returned inline as a data URL — compressed down if the
-    //    full-quality file doesn't fit the serverless response cap.
     const videoKey = `job-reel/videos/${ticket ?? `reel-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`}.mp4`;
     let finalVideoUrl = await putTowerAsset(videoKey, outputBuffer, 'video/mp4');
     if (!finalVideoUrl) {
@@ -388,10 +394,66 @@ export async function POST(request: NextRequest) {
       finalVideoUrl = `data:video/mp4;base64,${inlineBuffer.toString('base64')}`;
     }
 
+    return finalVideoUrl;
+  } finally {
+    await rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+export async function POST(request: NextRequest) {
+  let ticket: string | null = null;
+  try {
+    const body = await request.json();
+    ticket = isValidTicket(body?.ticket) ? body.ticket : null;
+    const defaultBackgroundUrl = isHttpUrl(body?.background?.url) ? body.background.url : null;
+    const defaultBackgroundType = body?.background?.type === 'image' ? 'image' : 'video';
+    const sections = parseSections(body?.sections);
+
+    if (!defaultBackgroundUrl) {
+      return NextResponse.json({ error: 'A background video is required' }, { status: 400 });
+    }
+    if (sections.length === 0 || sections.length > MAX_JOB_CARDS + 2) {
+      return NextResponse.json(
+        { error: `Provide between 1 and ${MAX_JOB_CARDS + 2} sections to render` },
+        { status: 400 }
+      );
+    }
+
+    const statusWritable = ticket
+      ? await writeRenderStatus(ticket, { status: 'rendering' })
+      : false;
+
+    const work = renderJobReel({
+      defaultBackgroundUrl,
+      defaultBackgroundType,
+      sections,
+      ticket,
+      inlineFast: !statusWritable,
+    });
+
+    // Mobile browsers (and the Vercel edge) drop long POSTs around 60s.
+    // If we can park status on the tower, return 202 immediately and finish
+    // in waitUntil so the client poll — not the original socket — owns the result.
+    if (ticket && statusWritable) {
+      const parkedTicket = ticket;
+      const tracked = work.then(
+        async (finalVideoUrl) => {
+          await writeRenderStatus(parkedTicket, { status: 'completed', finalVideoUrl });
+        },
+        async (error) => {
+          const message = error instanceof Error ? error.message : 'Failed to render the job reel';
+          await writeRenderStatus(parkedTicket, { status: 'failed', error: message });
+        }
+      );
+      if (await continueAfterResponse(tracked)) {
+        return NextResponse.json({ accepted: true, ticket }, { status: 202 });
+      }
+    }
+
+    const finalVideoUrl = await work;
     if (ticket) {
       await writeRenderStatus(ticket, { status: 'completed', finalVideoUrl });
     }
-
     return NextResponse.json({ success: true, finalVideoUrl });
   } catch (error) {
     console.error('Job reel render error:', error);
@@ -400,9 +462,5 @@ export async function POST(request: NextRequest) {
       await writeRenderStatus(ticket, { status: 'failed', error: message });
     }
     return NextResponse.json({ error: message }, { status: 500 });
-  } finally {
-    if (workDir) {
-      await rm(workDir, { recursive: true, force: true }).catch(() => {});
-    }
   }
 }

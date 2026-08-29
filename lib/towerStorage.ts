@@ -14,6 +14,7 @@
 
 const DEFAULT_BASE_URL = 'https://tower.jobmaster.agency/api/partner/v1';
 const UPLOAD_TIMEOUT_MS = 120_000;
+const STATUS_TIMEOUT_MS = 4_000;
 
 function towerBaseUrl(): string {
   return (process.env.TOWER_API_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, '');
@@ -26,7 +27,22 @@ export function towerAssetUrl(key: string): string {
 
 /** True when a URL points at the tower's public asset endpoint (and nowhere else). */
 export function isTowerAssetHttpUrl(url: unknown): url is string {
-  return typeof url === 'string' && url.startsWith(`${towerBaseUrl()}/assets/`);
+  if (typeof url !== 'string' || url.length < 12) return false;
+  if (url.startsWith(`${towerBaseUrl()}/assets/`)) return true;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    const configuredHost = new URL(towerBaseUrl()).hostname.toLowerCase();
+    const allowedHost =
+      host === configuredHost ||
+      host === 'tower.jobmaster.agency' ||
+      host === 'jobmaster.agency' ||
+      host.endsWith('.jobmaster.agency');
+    return allowedHost && /\/assets\/job-reel\//.test(parsed.pathname);
+  } catch {
+    return false;
+  }
 }
 
 const SAFE_KEY = /^[a-z0-9][a-z0-9/_.-]{2,180}$/;
@@ -43,13 +59,14 @@ export function isValidAssetKey(key: unknown): key is string {
 export async function putTowerAsset(
   key: string,
   body: Buffer,
-  contentType: string
+  contentType: string,
+  options?: { timeoutMs?: number }
 ): Promise<string | null> {
   const token = process.env.PARTNER_API_TOKEN;
   if (!token || !isValidAssetKey(key)) return null;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), options?.timeoutMs ?? UPLOAD_TIMEOUT_MS);
   try {
     const response = await fetch(towerAssetUrl(key), {
       method: 'PUT',
@@ -89,12 +106,17 @@ export function isValidTicket(ticket: unknown): ticket is string {
 }
 
 /** Best-effort — a render must never fail because a status write failed. */
-export async function writeRenderStatus(ticket: string, doc: Omit<RenderStatusDoc, 'updatedAt'>) {
-  await putTowerAsset(
+export async function writeRenderStatus(
+  ticket: string,
+  doc: Omit<RenderStatusDoc, 'updatedAt'>
+): Promise<boolean> {
+  const stored = await putTowerAsset(
     statusKey(ticket),
     Buffer.from(JSON.stringify({ ...doc, updatedAt: new Date().toISOString() })),
-    'application/json'
+    'application/json',
+    { timeoutMs: STATUS_TIMEOUT_MS }
   );
+  return Boolean(stored);
 }
 
 export async function readRenderStatus(ticket: string): Promise<RenderStatusDoc | null> {

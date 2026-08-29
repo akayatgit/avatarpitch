@@ -11,8 +11,8 @@ export const dynamic = 'force-dynamic';
  * The MP4s live on the ThinkPad (tower asset API) — a different origin, so the
  * anchor `download` attribute is ignored and iPhone browsers just play the
  * video in a new tab. Streaming it through here with
- * `Content-Disposition: attachment` makes iOS Safari/Chrome show the real
- * download prompt and save the file.
+ * `Content-Disposition: attachment` + `application/octet-stream` makes iOS
+ * Safari/Chrome show the real download prompt and save the file.
  */
 export async function GET(request: NextRequest) {
   const src = request.nextUrl.searchParams.get('src');
@@ -41,14 +41,14 @@ export async function GET(request: NextRequest) {
   }
 
   const headers = new Headers({
-    'Content-Type': upstream.headers.get('Content-Type') ?? 'video/mp4',
-    'Content-Disposition': `attachment; filename="${filename}"`,
+    // octet-stream stops iOS from playing the MP4 inline instead of saving it
+    'Content-Type': 'application/octet-stream',
+    'Content-Disposition': `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
   });
   const contentLength = upstream.headers.get('Content-Length');
   if (contentLength) headers.set('Content-Length', contentLength);
 
-  // Stream straight through — streamed responses aren't subject to the
-  // serverless buffered-response size cap, so full-size reels are fine
   return new Response(upstream.body, { status: 200, headers });
 }
