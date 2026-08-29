@@ -66,9 +66,11 @@ function DurationStepper({
 }
 
 function downloadNameFor(state: JobReelState): string {
-  return `${(state.hook.headline.trim() || 'job-reel')
+  const slug = (state.hook.headline.trim() || 'job-reel')
     .replace(/[^a-zA-Z0-9]+/g, '-')
-    .toLowerCase()}-reel.mp4`;
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase();
+  return `${slug || 'job-reel'}-reel.mp4`;
 }
 
 function proxyDownloadHref(finalVideoUrl: string, downloadName: string): string {
@@ -130,7 +132,11 @@ export default function RenderStep({ state, updateState, goToStep }: RenderStepP
     setPreparing(true);
     setError(null);
     try {
-      await (document as any).fonts?.ready;
+      await Promise.race([
+        (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts?.ready ??
+          Promise.resolve(),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
 
       const ctaOn = state.cta.enabled && Boolean(
         state.cta.line1.trim() || state.cta.line2.trim() || state.cta.line3.trim()
@@ -208,7 +214,6 @@ export default function RenderStep({ state, updateState, goToStep }: RenderStepP
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: payload,
-        keepalive: true,
       });
 
       if (response.status === 202) {
@@ -233,11 +238,13 @@ export default function RenderStep({ state, updateState, goToStep }: RenderStepP
         renderError: data?.error || `Render failed (${response.status})`,
       });
     } catch (err) {
-      if (stateRef.current.renderStatus === 'rendering') {
-        // Socket dropped (app backgrounded, Safari timeout). Polling may still recover.
+      const message = err instanceof Error ? err.message : 'Could not start the render';
+      // A disconnect after the server accepted the job can still finish via polling.
+      // Instant failures (blocked request, oversized keepalive, etc.) must surface.
+      const elapsed = Date.now() - (Date.parse(stateRef.current.renderStartedAt ?? '') || Date.now());
+      if (stateRef.current.renderStatus === 'rendering' && elapsed > 15_000) {
         return;
       }
-      const message = err instanceof Error ? err.message : 'Could not start the render';
       setError(message);
       updateState({ renderStatus: 'failed', renderError: message });
     } finally {

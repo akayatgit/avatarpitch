@@ -14,6 +14,7 @@
 
 const DEFAULT_BASE_URL = 'https://tower.jobmaster.agency/api/partner/v1';
 const UPLOAD_TIMEOUT_MS = 120_000;
+const STATUS_TIMEOUT_MS = 4_000;
 
 function towerBaseUrl(): string {
   return (process.env.TOWER_API_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, '');
@@ -58,13 +59,14 @@ export function isValidAssetKey(key: unknown): key is string {
 export async function putTowerAsset(
   key: string,
   body: Buffer,
-  contentType: string
+  contentType: string,
+  options?: { timeoutMs?: number }
 ): Promise<string | null> {
   const token = process.env.PARTNER_API_TOKEN;
   if (!token || !isValidAssetKey(key)) return null;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), options?.timeoutMs ?? UPLOAD_TIMEOUT_MS);
   try {
     const response = await fetch(towerAssetUrl(key), {
       method: 'PUT',
@@ -111,7 +113,8 @@ export async function writeRenderStatus(
   const stored = await putTowerAsset(
     statusKey(ticket),
     Buffer.from(JSON.stringify({ ...doc, updatedAt: new Date().toISOString() })),
-    'application/json'
+    'application/json',
+    { timeoutMs: STATUS_TIMEOUT_MS }
   );
   return Boolean(stored);
 }
