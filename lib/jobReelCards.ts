@@ -161,11 +161,29 @@ function measureTextBox(
 function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image();
-    image.crossOrigin = 'anonymous';
+    // crossOrigin on data:/blob: URLs can fail to load in Safari
+    if (/^https?:\/\//i.test(url)) {
+      image.crossOrigin = 'anonymous';
+    }
     image.onload = () => resolve(image);
     image.onerror = () => reject(new Error('Could not load the logo image'));
     image.src = url;
   });
+}
+
+/**
+ * Overlay payloads go in the render POST. Full-frame PNG data URLs blow past
+ * Vercel's 4.5 MB body cap once a reel has more than a few cards. WebP with
+ * alpha is typically 3–6× smaller; fall back to PNG when the browser can't.
+ */
+export function canvasToOverlayDataUrl(canvas: HTMLCanvasElement): string {
+  try {
+    const webp = canvas.toDataURL('image/webp', 0.82);
+    if (webp.startsWith('data:image/webp;base64,')) return webp;
+  } catch {
+    // Safari < 16 / rare canvas implementations
+  }
+  return canvas.toDataURL('image/png');
 }
 
 /* ------------------------------------------------------------------ */
@@ -454,21 +472,21 @@ function drawLogoTile(
 export function renderHookOverlayDataUrl(hook: JobReelHook, stage: HookStage = 'full'): string {
   const { canvas, ctx } = createCanvas();
   drawHookOverlay(ctx, hook, stage);
-  return canvas.toDataURL('image/png');
+  return canvasToOverlayDataUrl(canvas);
 }
 
 /** Full composite card — used for the live previews in the wizard. */
 export async function renderJobCardOverlayDataUrl(card: JobReelCard): Promise<string> {
   const { canvas, ctx } = createCanvas();
   await drawJobCardOverlay(ctx, card, true);
-  return canvas.toDataURL('image/png');
+  return canvasToOverlayDataUrl(canvas);
 }
 
 /** CTA overlay — final like/follow/comment section. */
 export function renderCtaOverlayDataUrl(cta: JobReelCta): string {
   const { canvas, ctx } = createCanvas();
   drawCtaOverlay(ctx, cta);
-  return canvas.toDataURL('image/png');
+  return canvasToOverlayDataUrl(canvas);
 }
 
 export interface JobCardRenderParts {
@@ -489,7 +507,7 @@ const LOGO_TILE_MARGIN = 30;
 export async function renderJobCardParts(card: JobReelCard): Promise<JobCardRenderParts> {
   const { canvas, ctx } = createCanvas();
   const { logo, logoRect } = await drawJobCardOverlay(ctx, card, false);
-  const overlayDataUrl = canvas.toDataURL('image/png');
+  const overlayDataUrl = canvasToOverlayDataUrl(canvas);
 
   if (!logo || !logoRect) {
     return { overlayDataUrl, logo: null };
@@ -507,7 +525,7 @@ export async function renderJobCardParts(card: JobReelCard): Promise<JobCardRend
   return {
     overlayDataUrl,
     logo: {
-      dataUrl: tile.toDataURL('image/png'),
+      dataUrl: canvasToOverlayDataUrl(tile),
       x: logoRect.x - LOGO_TILE_MARGIN,
       y: logoRect.y - LOGO_TILE_MARGIN,
     },

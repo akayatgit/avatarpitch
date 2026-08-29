@@ -83,7 +83,7 @@ export const JobReelStateSchema = z.object({
 export type JobReelState = z.infer<typeof JobReelStateSchema>;
 
 /** A render started this long ago with no result is considered dead. */
-export const RENDER_STALE_AFTER_MS = 10 * 60 * 1000;
+export const RENDER_STALE_AFTER_MS = 4 * 60 * 1000;
 
 export function isRenderStale(state: Pick<JobReelState, 'renderStatus' | 'renderStartedAt'>): boolean {
   if (state.renderStatus !== 'rendering') return false;

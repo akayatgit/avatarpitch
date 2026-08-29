@@ -26,7 +26,22 @@ export function towerAssetUrl(key: string): string {
 
 /** True when a URL points at the tower's public asset endpoint (and nowhere else). */
 export function isTowerAssetHttpUrl(url: unknown): url is string {
-  return typeof url === 'string' && url.startsWith(`${towerBaseUrl()}/assets/`);
+  if (typeof url !== 'string' || url.length < 12) return false;
+  if (url.startsWith(`${towerBaseUrl()}/assets/`)) return true;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    const configuredHost = new URL(towerBaseUrl()).hostname.toLowerCase();
+    const allowedHost =
+      host === configuredHost ||
+      host === 'tower.jobmaster.agency' ||
+      host === 'jobmaster.agency' ||
+      host.endsWith('.jobmaster.agency');
+    return allowedHost && /\/assets\/job-reel\//.test(parsed.pathname);
+  } catch {
+    return false;
+  }
 }
 
 const SAFE_KEY = /^[a-z0-9][a-z0-9/_.-]{2,180}$/;
@@ -89,12 +104,16 @@ export function isValidTicket(ticket: unknown): ticket is string {
 }
 
 /** Best-effort — a render must never fail because a status write failed. */
-export async function writeRenderStatus(ticket: string, doc: Omit<RenderStatusDoc, 'updatedAt'>) {
-  await putTowerAsset(
+export async function writeRenderStatus(
+  ticket: string,
+  doc: Omit<RenderStatusDoc, 'updatedAt'>
+): Promise<boolean> {
+  const stored = await putTowerAsset(
     statusKey(ticket),
     Buffer.from(JSON.stringify({ ...doc, updatedAt: new Date().toISOString() })),
     'application/json'
   );
+  return Boolean(stored);
 }
 
 export async function readRenderStatus(ticket: string): Promise<RenderStatusDoc | null> {
